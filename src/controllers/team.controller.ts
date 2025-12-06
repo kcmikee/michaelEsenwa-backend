@@ -65,16 +65,47 @@ export const getMyTeam = async (
       return;
     }
 
-    const result = await query(
-      `SELECT 
-        u.id, u.email, u.name, u.phone, u.role, u.created_at as join_date,
-        u.invited_by
-       FROM users u
-       WHERE u.invited_by = (SELECT invited_by FROM users WHERE id = $1)
-       OR u.id = (SELECT invited_by FROM users WHERE id = $1)
-       ORDER BY u.created_at ASC`,
+    const currentUserResult = await query(
+      'SELECT invited_by FROM users WHERE id = $1',
       [req.user.id],
     );
+
+    if (currentUserResult.rows.length === 0) {
+      res.status(404).json({
+        success: false,
+        message: 'User not found',
+      });
+      return;
+    }
+
+    const currentUserInvitedBy = currentUserResult.rows[0].invited_by;
+
+    let result;
+
+    if (currentUserInvitedBy === null) {
+      // User is a leader - return all users they invited plus themselves
+      result = await query(
+        `SELECT 
+          u.id, u.email, u.name, u.phone, u.role, u.created_at as join_date,
+          u.invited_by
+         FROM users u
+         WHERE u.invited_by = $1 OR u.id = $1
+         ORDER BY u.created_at ASC`,
+        [req.user.id],
+      );
+    } else {
+      // User is not a leader - return all users with same invited_by (team members) plus the leader and the logged-in user
+      // Use explicit type casting to help PostgreSQL determine the parameter type
+      result = await query(
+        `SELECT 
+          u.id, u.email, u.name, u.phone, u.role, u.created_at as join_date,
+          u.invited_by
+         FROM users u
+         WHERE u.invited_by = $1::integer OR u.id = $1::integer OR u.id = $2::integer
+         ORDER BY u.created_at ASC`,
+        [currentUserInvitedBy as number, req.user.id],
+      );
+    }
 
     const teamMembers = result.rows.map((member) => ({
       id: member.id,
@@ -275,18 +306,49 @@ export const getTeamLeader = async (
       return;
     }
 
+    const currentUserResult = await query(
+      'SELECT id, email, name, phone, role, created_at, invited_by FROM users WHERE id = $1',
+      [req.user.id],
+    );
+
+    if (currentUserResult.rows.length === 0) {
+      res.status(404).json({
+        success: false,
+        message: 'User not found',
+      });
+      return;
+    }
+
+    const currentUser = currentUserResult.rows[0];
+
+    if (currentUser.invited_by === null) {
+      res.status(200).json({
+        success: true,
+        data: {
+          id: currentUser.id,
+          email: currentUser.email,
+          name: currentUser.name,
+          phone: currentUser.phone,
+          role: currentUser.role,
+          joinDate: currentUser.created_at,
+        },
+        message: 'User is a team leader',
+      });
+      return;
+    }
+
     const result = await query(
       `SELECT id, email, name, phone, role, created_at
        FROM users
-       WHERE id = (SELECT invited_by FROM users WHERE id = $1)`,
-      [req.user.id],
+       WHERE id = $1`,
+      [currentUser.invited_by],
     );
 
     if (result.rows.length === 0) {
       res.status(200).json({
         success: true,
         data: null,
-        message: 'User is a team leader (not invited by anyone)',
+        message: 'Team leader not found',
       });
       return;
     }
